@@ -70,6 +70,12 @@ def create_service_controller_from_config(
         except Exception:
             return []
 
+    def _base_url_getter(key: str) -> str | None:
+        for svc in services:
+            if svc.key == key:
+                return svc.base_url
+        return None
+
     return ServiceController(
         registry=registry,
         runner=runner,
@@ -77,6 +83,7 @@ def create_service_controller_from_config(
         port_checker=_port_checker,
         gpu_process_lister=_gpu_process_lister,
         active_key_getter=active_key_getter,
+        base_url_getter=_base_url_getter,
         allow_force_stop=allow_force_stop,
     )
 
