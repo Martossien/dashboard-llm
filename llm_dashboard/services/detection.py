@@ -14,7 +14,11 @@ import requests as _requests
 import time as _time
 import re as _re
 
-from llm_dashboard.services.health import check_port_is_open, check_service_health
+from llm_dashboard.services.health import (
+    check_port_is_open,
+    check_service_health,
+    check_llm_prompt_ready,
+)
 
 _logger = logging.getLogger("dashboard-llm.detection")
 
