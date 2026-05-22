@@ -165,12 +165,21 @@ class CommandRunner:
         )
 
     def nvidia_smi_query_compute_apps(self, timeout: int = 10) -> CommandResult:
-        """Interroge nvidia-smi pour les processus GPU."""
+        """Interroge nvidia-smi pour les processus GPU compute."""
         return self._run(
             ["nvidia-smi", "--query-compute-apps=pid,process_name,used_gpu_memory",
              "--format=csv,noheader,nounits"],
             timeout=timeout,
             description="nvidia-smi --query-compute-apps",
+        )
+
+    def nvidia_smi_query_display_apps(self, timeout: int = 10) -> CommandResult:
+        """Interroge nvidia-smi pour les processus GPU display (Xorg, navigateur, etc.)."""
+        return self._run(
+            ["nvidia-smi", "--query-display-apps=pid,process_name,used_gpu_memory",
+             "--format=csv,noheader,nounits"],
+            timeout=timeout,
+            description="nvidia-smi --query-display-apps",
         )
 
     def nvidia_smi_power_limit(self, gpu_index: int, watts: int, timeout: int = 10) -> CommandResult:
