@@ -49,6 +49,28 @@ class NvidiaBackend(AbstractGPUBackend):
             return self._get_devices_via_smi()
         return self._get_devices_via_pynvml()
 
+    @staticmethod
+    def _unified_memory_mib():
+        """
+        Memoire d'un GPU a memoire unifiee (GB10/Grace-Blackwell, Jetson).
+
+        NVML y renvoie NotSupported sur nvmlDeviceGetMemoryInfo et nvidia-smi
+        affiche [N/A] : il n'y a pas de VRAM discrete, le GPU partage la RAM
+        hote. On lit donc /proc/meminfo, qui est la valeur pertinente.
+        Retourne (total, used, free) en MiB, ou None si indisponible.
+        """
+        try:
+            info = {}
+            with open("/proc/meminfo", "r") as fh:
+                for line in fh:
+                    key, _, rest = line.partition(":")
+                    info[key] = float(rest.strip().split()[0])  # kB
+            total_kb = info["MemTotal"]
+            avail_kb = info.get("MemAvailable", info.get("MemFree", 0.0))
+        except (OSError, KeyError, ValueError, IndexError):
+            return None
+        return (total_kb / 1024.0, (total_kb - avail_kb) / 1024.0, avail_kb / 1024.0)
+
     def _get_devices_via_smi(self) -> list[GPUDevice]:
         result = self._runner.nvidia_smi_query_gpu_full(timeout=10)
         if not result.success or not result.stdout.strip():
@@ -61,11 +83,20 @@ class NvidiaBackend(AbstractGPUBackend):
             try:
                 def _f(val):
                     return float(val) if val not in ('', '[N/A]', 'N/A') else None
+                # Memoire unifiee : nvidia-smi renvoie [N/A]. float() levait
+                # ValueError et le `continue` plus bas ecartait le GPU.
+                used_mib, free_mib, total_mib = _f(parts[2]), _f(parts[3]), _f(parts[4])
+                if None in (used_mib, free_mib, total_mib):
+                    unified = self._unified_memory_mib()
+                    if unified is None:
+                        total_mib = used_mib = free_mib = 0.0
+                    else:
+                        total_mib, used_mib, free_mib = unified
                 devices.append(GPUDevice(
                     index=int(parts[0]), name=parts[1], vendor="nvidia",
-                    memory_used_mib=float(parts[2]),
-                    memory_free_mib=float(parts[3]),
-                    memory_total_mib=float(parts[4]),
+                    memory_used_mib=used_mib,
+                    memory_free_mib=free_mib,
+                    memory_total_mib=total_mib,
                     temperature_c=_f(parts[5]),
                     fan_speed_pct=_f(parts[6]),
                     utilization_gpu_pct=_f(parts[7]),
@@ -86,8 +117,21 @@ class NvidiaBackend(AbstractGPUBackend):
             if isinstance(name, bytes):
                 name = name.decode("utf-8")
 
-            mem = p.nvmlDeviceGetMemoryInfo(handle)
-            util = p.nvmlDeviceGetUtilizationRates(handle)
+            # Memoire unifiee (GB10) : NVML leve NotSupported ici. Non protege,
+            # l'appel avortait toute l'enumeration et la liste des GPU sortait vide.
+            mem = self._safe(p.nvmlDeviceGetMemoryInfo, handle)
+            if mem is not None:
+                mem_total_mib = mem.total / (1024**2)
+                mem_used_mib = mem.used / (1024**2)
+                mem_free_mib = mem.free / (1024**2)
+            else:
+                unified = self._unified_memory_mib()
+                if unified is None:
+                    mem_total_mib = mem_used_mib = mem_free_mib = 0.0
+                else:
+                    mem_total_mib, mem_used_mib, mem_free_mib = unified
+
+            util = self._safe(p.nvmlDeviceGetUtilizationRates, handle)
 
             temp = self._safe(p.nvmlDeviceGetTemperature, handle, p.NVML_TEMPERATURE_GPU)
             if temp is not None:
@@ -119,13 +163,13 @@ class NvidiaBackend(AbstractGPUBackend):
 
             devices.append(GPUDevice(
                 index=i, name=name, vendor="nvidia",
-                memory_total_mib=mem.total / (1024**2),
-                memory_used_mib=mem.used / (1024**2),
-                memory_free_mib=mem.free / (1024**2),
+                memory_total_mib=mem_total_mib,
+                memory_used_mib=mem_used_mib,
+                memory_free_mib=mem_free_mib,
                 temperature_c=temp,
                 fan_speed_pct=fan,
-                utilization_gpu_pct=util.gpu,
-                utilization_memory_pct=util.memory,
+                utilization_gpu_pct=util.gpu if util is not None else None,
+                utilization_memory_pct=util.memory if util is not None else None,
                 power_draw_w=power,
                 power_limit_w=power_limit,
                 vram_temp_c=float(vram_temp) if vram_temp is not None else None,
