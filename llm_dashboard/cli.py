@@ -20,6 +20,7 @@ def main():
         port=config["server"]["port"],
         debug=config["server"].get("debug", False),
         use_reloader=False,
+        threaded=True,
     )
 
 

@@ -134,6 +134,32 @@ def _extract_rates_from_logs(log_file: str, backend: str,
 def _extract_llama_from_loglines(lines) -> tuple[float | None, float | None]:
     prompt_rate = None
     generation_rate = None
+    # Format JSON ik_llama.cpp (logs VERB) : "prompt_per_second\":130.9 et
+    # "predicted_per_second\":9.2 dans la reponse de /completion.
+    for line in reversed(lines):
+        if prompt_rate is None:
+            m = re.search(r'prompt_per_second\\?":([\d.]+)', line)
+            if m:
+                try:
+                    v = float(m.group(1))
+                    if 0 < v < 10000:
+                        prompt_rate = v
+                except ValueError:
+                    pass
+        if generation_rate is None:
+            m = re.search(r'predicted_per_second\\?":([\d.]+)', line)
+            if m:
+                try:
+                    v = float(m.group(1))
+                    if 0 < v < 10000:
+                        generation_rate = v
+                except ValueError:
+                    pass
+        if prompt_rate is not None and generation_rate is not None:
+            break
+    if prompt_rate is not None or generation_rate is not None:
+        return prompt_rate, generation_rate
+    # Formats anciens llama.cpp (non VERB)
     for line in reversed(lines):
         line_lower = line.lower()
         if "n_tokens_second" in line_lower:
@@ -170,8 +196,22 @@ def _extract_vllm_from_loglines(lines) -> tuple[float | None, float | None]:
     return None, None
 
 
-def get_services_token_rates(config: dict) -> dict:
-    """Interroge /metrics pour chaque service, extrait les taux de tokens.
+def get_services_token_rates(config: dict, active_keys: set | None = None) -> dict:
+    """Extrait les taux de tokens des services ACTIFS uniquement.
+
+    Args:
+        config: configuration complete
+        active_keys: ensemble des cles de services reellement actifs, fourni par
+                     get_services_status()['active_services'].values(). Si None,
+                     aucun service n'est considere actif (retourne le cache en cours
+                     de validite uniquement).
+
+    Le service actif d'un groupe exclusif est le SEUL a pouvoir fournir des
+    timings coherents : les services arretes partagent le port du groupe, et leurs
+    logs contiennent les timings d'anciennes sessions qu'il ne faut pas presenter.
+
+    /metrics n'est pas interroge pour ik_llama.cpp : ce backend ne l'implemente
+    pas (HTTP 501) — les timings viennent des logs (format JSON VERB).
 
     Returns:
         {svc_key: {"prompt": float|None, "generation": float|None}}
@@ -179,33 +219,36 @@ def get_services_token_rates(config: dict) -> dict:
     global _TIMINGS_CACHE
     rates = {}
     now = time.time()
+    active_keys = active_keys or set()
 
-    for svc_key, svc_conf in config.get("services", {}).items():
+    for svc_key in active_keys:
+        svc_conf = config.get("services", {}).get(svc_key, {})
         if not isinstance(svc_conf, dict):
             continue
         base_url = svc_conf.get("base_url", "")
-        if not base_url:
+        backend = svc_conf.get("backend", "")
+        if not base_url or not backend:
             continue
 
         prompt_rate = None
         gen_rate = None
 
-        # 1) Prometheus /metrics
-        try:
-            url = join_url(base_url, "/metrics")
-            resp = _requests.get(url, timeout=2)
-            if resp.status_code == 200:
-                from llm_dashboard.services.metrics import _parse_prometheus_metrics
-                parsed = _parse_prometheus_metrics(resp.text)
-                prompt_rate, gen_rate = _extract_rates_from_metrics(parsed)
-        except Exception:
-            pass
+        # 1) Prometheus /metrics (vLLM, llama.cpp, sglang — pas ik_llama.cpp: 501)
+        if backend != "ik_llama.cpp":
+            try:
+                url = join_url(base_url, "/metrics")
+                resp = _requests.get(url, timeout=2)
+                if resp.status_code == 200:
+                    from llm_dashboard.services.metrics import _parse_prometheus_metrics
+                    parsed = _parse_prometheus_metrics(resp.text)
+                    prompt_rate, gen_rate = _extract_rates_from_metrics(parsed)
+            except Exception:
+                pass
 
         # 2) Fallback logs
         if prompt_rate is None and gen_rate is None:
-            backend = svc_conf.get("backend", "")
             log_file = svc_conf.get("log_file", "")
-            if backend and log_file:
+            if log_file:
                 lines = config["monitoring"]["log_lines"]
                 try:
                     prompt_rate, gen_rate = _extract_rates_from_logs(log_file, backend, lines)
@@ -229,44 +272,25 @@ def get_services_token_rates(config: dict) -> dict:
 
 
 # Backward compatibility: keep old function signatures for runtime.py
-def get_llama_timings(config: dict, get_log_file_fn) -> tuple[float | None, float | None]:
-    rates = get_services_token_rates(config)
+def get_llama_timings(config: dict, get_log_file_fn, active_keys: set | None = None) -> tuple[float | None, float | None]:
+    """Timings du service llama-like actif (backend llama.cpp/ik_llama.cpp)."""
     now = time.time()
-    for svc_key, rate in rates.items():
+    for svc_key, rate in get_services_token_rates(config, active_keys).items():
         svc = config.get("services", {}).get(svc_key, {})
-        backend = svc.get("backend", "")
-        if backend in ("llama.cpp", "ik_llama.cpp"):
+        if svc.get("backend") in ("llama.cpp", "ik_llama.cpp"):
             cached = _TIMINGS_CACHE.get(svc_key)
-            if cached and _is_service_healthy(config, svc_key) and (now - cached.get("last_update", 0)) < _CACHE_TTL_SECONDS:
+            if cached and (now - cached.get("last_update", 0)) < _CACHE_TTL_SECONDS:
                 return cached.get("prompt"), cached.get("generation")
     return None, None
 
 
-def _is_service_healthy(config, svc_key):
-    from llm_dashboard.services.health import check_service_health
-    svc = config.get("services", {}).get(svc_key, {})
-    if not svc:
-        return False
-    url = svc.get("base_url", "")
-    ep = svc.get("health_endpoint", "/health")
-    to = svc.get("timeout_seconds", 2)
-    if not url:
-        return False
-    try:
-        status, _ = check_service_health(url, ep, to)
-        return status == "UP"
-    except Exception:
-        return False
-
-
-def get_vllm_timings(config: dict) -> tuple[float | None, float | None]:
-    rates = get_services_token_rates(config)
+def get_vllm_timings(config: dict, active_keys: set | None = None) -> tuple[float | None, float | None]:
+    """Timings du service vLLM actif."""
     now = time.time()
-    for svc_key, rate in rates.items():
+    for svc_key, rate in get_services_token_rates(config, active_keys).items():
         svc = config.get("services", {}).get(svc_key, {})
         if svc.get("backend") == "vllm":
             cached = _TIMINGS_CACHE.get(svc_key)
             if cached and (now - cached.get("last_update", 0)) < _CACHE_TTL_SECONDS:
-                return rate.get("prompt"), rate.get("generation")
-            return None, None
+                return cached.get("prompt"), cached.get("generation")
     return None, None

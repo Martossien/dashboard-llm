@@ -41,7 +41,7 @@
             }
             const tokenRates = data.service_token_rates || {};
 
-            document.getElementById('model-name').textContent = data.model_name || 'Unknown';
+            document.getElementById('model-name').textContent = data.display_model_name || data.model_name || 'Unknown';
             document.getElementById('cpu-load').textContent = data.cpu.load + '%';
 
             document.getElementById('ram-usage').textContent = `${data.ram.used.toFixed(1)} / ${data.ram.total.toFixed(1)} GB`;

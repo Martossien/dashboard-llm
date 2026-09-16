@@ -27,6 +27,29 @@ def join_url(base_url: str, endpoint: str) -> str:
     return base_url.rstrip("/") + "/" + endpoint.lstrip("/")
 
 
+# Pattern de shard GGUF multi-fichiers : "GLM-5.3-Flash-UD-Q4_K_XL-00001-of-00006.gguf"
+_GGUF_SHARD_RE = _re.compile(r'-\d+-of-\d+')
+_GGUF_EXT_RE = _re.compile(r'\.(gguf|safetensors)$')
+
+
+def short_model_id(model_id: str | None) -> str | None:
+    """Nom de modele lisible a partir du model_id renvoye par /v1/models.
+
+    Le model_id est generalement le chemin du GGUF servi :
+      /root/models/GLM-5.3-Flash-GGUF/UD-Q4_K_XL/GLM-5.3-Flash-UD-Q4_K_XL-00001-of-00006.gguf
+      -> GLM-5.3-Flash-UD-Q4_K_XL
+    Retourne le model_id inchange s'il n'est pas un chemin de fichier.
+    """
+    if not model_id:
+        return model_id
+    if '/' not in model_id:
+        return model_id
+    base = model_id.rstrip('/').rsplit('/', 1)[-1]
+    base = _GGUF_SHARD_RE.sub('', base)
+    base = _GGUF_EXT_RE.sub('', base)
+    return base or model_id
+
+
 def match_model(model_name: str | None, pattern: str | None) -> bool:
     if not pattern or not model_name:
         return False

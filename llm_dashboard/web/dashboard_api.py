@@ -178,24 +178,27 @@ class DashboardAPIRoute:
             vllm_pr, vllm_gr = None, None
             service_token_rates = {}
             try:
+                # Un SEUL appel de scan de timings, limite aux services reellement
+                # actifs (identifies par get_services_status via active_services).
+                # Les services arretes d'un groupe exclusif partagent le port : les
+                # interroger presenterait de vieux timings de leurs logs.
                 from llm_dashboard.monitors.timings import get_services_token_rates
-                service_token_rates = get_services_token_rates(config)
-                if _is_llama_active or active_on_8080 is None:
-                    llama_pr, llama_gr = get_llama_timings()
-                elif active_on_8080 == vllm_key and vllm_key:
-                    vllm_pr, vllm_gr = get_vllm_timings()
+                active_keys = set(active_services.values())
+                service_token_rates = get_services_token_rates(config, active_keys)
 
                 for svc_key, rate in service_token_rates.items():
                     svc = config.get("services", {}).get(svc_key, {})
                     backend = svc.get("backend", "") if isinstance(svc, dict) else ""
-                    if backend == "vllm" and vllm_pr is None and vllm_gr is None:
-                        vllm_pr = rate.get("prompt")
-                        vllm_gr = rate.get("generation")
-                    elif backend in ("llama.cpp", "ik_llama.cpp") and llama_pr is None and llama_gr is None:
-                        llama_pr = rate.get("prompt")
-                        llama_gr = rate.get("generation")
+                    if backend in ("llama.cpp", "ik_llama.cpp"):
+                        if llama_pr is None and llama_gr is None:
+                            llama_pr = rate.get("prompt")
+                            llama_gr = rate.get("generation")
+                    elif backend == "vllm":
+                        if vllm_pr is None and vllm_gr is None:
+                            vllm_pr = rate.get("prompt")
+                            vllm_gr = rate.get("generation")
             except Exception as e:
-                logger.error("get_llama/vllm_timings failed: %s", e)
+                logger.error("get_services_token_rates failed: %s", e)
 
             try:
                 client_ips = get_ips()
@@ -215,6 +218,20 @@ class DashboardAPIRoute:
                 logger.error("detect_model_name failed: %s", e)
                 model_name = 'Unknown'
 
+            # Affichage lisible :
+            # - display_model_name : nom du service actif depuis la config, ex
+            #   "GLM-5.3-Flash Q4_K_XL (ik_llama.cpp, port 8080, 204k ctx)"
+            # - model_on_8080 : nom court du modele, ex "GLM-5.3-Flash-UD-Q4_K_XL"
+            # model_name / model_id conservent le model_id brut (contrat API).
+            from llm_dashboard.services.detection import short_model_id
+            model_on_8080 = services_payload.get('model_on_8080')
+            display_model_name = model_name
+            if active_on_8080:
+                svc_conf = config.get("services", {}).get(active_on_8080, {})
+                if isinstance(svc_conf, dict) and svc_conf.get("name"):
+                    display_model_name = svc_conf["name"]
+            short_model = short_model_id(model_on_8080)
+
             svc_names = {}
             for k, v in config.get("services", {}).items():
                 svc_names[k] = v.get("name", k) if isinstance(v, dict) else k
@@ -233,6 +250,8 @@ class DashboardAPIRoute:
                 'service_order': list(config.get("services", {}).keys()),
                 'service_names': svc_names,
                 'model_name': model_name,
+                'model_id': model_name,
+                'display_model_name': display_model_name,
                 'prompt_tokens_per_second': llama_pr,
                 'generation_tokens_per_second': llama_gr,
                 'vllm_prompt_tokens_per_second': vllm_pr,
@@ -248,7 +267,7 @@ class DashboardAPIRoute:
                 'llama_eta_seconds': startup_state.get('eta_seconds'),
                 'llama_avg_load_seconds': startup_state.get('avg_seconds'),
                 'active_on_8080': active_on_8080,
-                'model_on_8080': services_payload.get('model_on_8080'),
+                'model_on_8080': short_model,
                 'active_services': active_services,
                 'models_by_group': models_by_group,
                 'ollama_models': get_ollama(),

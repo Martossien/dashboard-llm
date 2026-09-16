@@ -125,7 +125,19 @@ def create_runtime_dependencies(config: dict) -> RuntimeDependencies:
     detect_model = partial(_detect_model_name, config, model_cache.__dict__)
 
     # Partial: logs
-    get_logs_fn = partial(_get_logs_fn, config, runner)
+    # get_logs tail tous les logs configures (couteux ~1s) : cache court TTL pour
+    # absorber les polls clients (1s) sans ralentir /api/data.
+    _logs_cache: dict = {"data": None, "ts": 0.0}
+    _LOGS_CACHE_TTL = 5.0
+
+    def get_logs_cached() -> dict:
+        now = time.time()
+        if _logs_cache["data"] is None or (now - _logs_cache["ts"]) >= _LOGS_CACHE_TTL:
+            _logs_cache["data"] = _get_logs_fn(config, runner)
+            _logs_cache["ts"] = now
+        return _logs_cache["data"]
+
+    get_logs_fn = get_logs_cached
     get_client_ips_fn = partial(_get_client_ips_fn, config)
     get_active_log_file = partial(_get_active_llama_log_file_fn, config, runner)
 
