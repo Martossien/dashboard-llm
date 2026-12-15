@@ -14,6 +14,8 @@ import requests as _requests
 import time as _time
 import re as _re
 
+from llm_dashboard.services.procscan import live_processes, with_create_time
+
 from llm_dashboard.services.health import (
     check_port_is_open,
     check_service_health,
@@ -101,13 +103,13 @@ def find_process_for_service(svc) -> dict | None:
         return None
 
     try:
-        for proc in _psutil.process_iter(['pid', 'name', 'cmdline', 'create_time']):
-            cmdline = proc.info.get('cmdline') or []
+        for info in live_processes():
+            cmdline = info.get('cmdline') or []
             cmdline_str = ' '.join(cmdline)
             if any(p in cmdline_str for p in patterns):
                 if excludes and any(e in cmdline_str for e in excludes):
                     continue
-                return proc.info
+                return with_create_time(info)
     except Exception as exc:
         _logger.debug("Failed to scan for process (patterns=%s): %s", patterns, exc)
     return None
@@ -118,10 +120,10 @@ def find_ik_llama_process():
     Cherche les processus ik_llama.cpp generiquement.
     """
     try:
-        for proc in _psutil.process_iter(['pid', 'name', 'cmdline', 'create_time']):
-            cmdline_str = ' '.join(proc.info.get('cmdline') or [])
+        for info in live_processes():
+            cmdline_str = ' '.join(info.get('cmdline') or [])
             if 'ik_llama' in cmdline_str or ('llama-server' in cmdline_str and 'GLM' in cmdline_str):
-                return proc.info
+                return with_create_time(info)
     except Exception:
         pass
     return None
@@ -130,12 +132,12 @@ def find_ik_llama_process():
 def find_llama_process():
     """Compatibilite retroactive — cherche llama-server sans ik_llama ni GLM."""
     try:
-        for proc in _psutil.process_iter(['pid', 'name', 'cmdline', 'create_time']):
-            cmdline_str = ' '.join(proc.info.get('cmdline') or [])
+        for info in live_processes():
+            cmdline_str = ' '.join(info.get('cmdline') or [])
             if ('llama-server' in cmdline_str
                     and 'ik_llama' not in cmdline_str
                     and 'GLM' not in cmdline_str):
-                return proc.info
+                return with_create_time(info)
     except Exception:
         pass
     return None
@@ -155,11 +157,11 @@ def find_vllm_process(config=None):
         except Exception:
             pass
     try:
-        for proc in _psutil.process_iter(['pid', 'name', 'cmdline', 'create_time']):
-            cmdline_str = ' '.join(proc.info.get('cmdline') or [])
-            name = proc.info.get('name') or ''
+        for info in live_processes():
+            cmdline_str = ' '.join(info.get('cmdline') or [])
+            name = info.get('name') or ''
             if ('vllm serve' in cmdline_str) or ('VLLM::EngineCore' in name):
-                return proc.info
+                return with_create_time(info)
     except Exception:
         pass
     return None
@@ -202,9 +204,9 @@ def detect_model_name(config: dict, model_cache: dict) -> str:
     if not model_name and now - model_cache.get('last_process_scan', 0) >= config["model_detection"]["process_scan_interval_seconds"]:
         _logger.info("detect_model_name: scanning processes")
         try:
-            for proc in _psutil.process_iter(['pid', 'name', 'cmdline']):
+            for info in live_processes():
                 try:
-                    cmdline = proc.info['cmdline']
+                    cmdline = info['cmdline']
                     keywords = config["model_detection"]["process_keywords"]
                     flags = config["model_detection"]["model_arg_flags"]
                     if cmdline and any(keyword in c for c in cmdline for keyword in keywords):
@@ -212,7 +214,7 @@ def detect_model_name(config: dict, model_cache: dict) -> str:
                             if arg in flags and i + 1 < len(cmdline):
                                 model_name = cmdline[i + 1]
                                 _logger.info("detect_model_name: found from process %d: %s",
-                                             proc.info['pid'], model_name)
+                                             info['pid'], model_name)
                                 break
                         if model_name:
                             break
@@ -298,8 +300,10 @@ def get_services_status(config: dict, command_runner=None) -> dict:
                     svc = services[key]
                     if isinstance(svc, dict):
                         proc_patterns = svc.get("process_patterns", [])
-                        for proc in _psutil.process_iter(['cmdline']):
-                            cmd = ' '.join(proc.info.get('cmdline') or [])
+                        if not proc_patterns:
+                            continue
+                        for info in live_processes():
+                            cmd = ' '.join(info.get('cmdline') or [])
                             if any(p in cmd for p in proc_patterns):
                                 active_key = key
                                 break
@@ -360,8 +364,8 @@ def get_services_status(config: dict, command_runner=None) -> dict:
                 proc_excl = svc_conf.get("process_exclude_patterns", []) if isinstance(svc_conf, dict) else []
                 has_proc = False
                 if proc_pats:
-                    for proc in _psutil.process_iter(['cmdline']):
-                        cmd = ' '.join(proc.info.get('cmdline') or [])
+                    for info in live_processes():
+                        cmd = ' '.join(info.get('cmdline') or [])
                         if any(p in cmd for p in proc_pats):
                             if proc_excl and any(e in cmd for e in proc_excl):
                                 continue

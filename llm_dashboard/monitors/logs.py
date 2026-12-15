@@ -246,9 +246,9 @@ def _get_active_llama_log_file(config: dict, command_runner) -> str:
         if port and check_port_is_open("127.0.0.1", port, timeout=1):
             process_patterns = svc_conf.get("process_patterns", [])
             if process_patterns:
-                import psutil
-                for proc in psutil.process_iter(['cmdline']):
-                    cmd = ' '.join(proc.info.get('cmdline') or [])
+                from llm_dashboard.services.procscan import live_processes
+                for info in live_processes():
+                    cmd = ' '.join(info.get('cmdline') or [])
                     if any(p in cmd for p in process_patterns):
                         log = svc_conf.get("log_file", "")
                         if log and os.path.exists(log):

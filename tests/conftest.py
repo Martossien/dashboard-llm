@@ -89,6 +89,8 @@ def test_app():
     with patch.object(psutil, "cpu_percent", return_value=50.0), \
          patch.object(psutil, "virtual_memory", return_value=mock_vmem), \
          patch.object(psutil, "process_iter", return_value=[]), \
+         patch("llm_dashboard.services.procscan.live_processes", return_value=[]), \
+         patch("llm_dashboard.services.detection.live_processes", return_value=[]), \
          patch.object(psutil, "pid_exists", return_value=False), \
          patch.object(subprocess, "run", return_value=MagicMock(stdout="", stderr="", returncode=0)), \
          patch.object(requests, "get", side_effect=Exception("Mocked connection refused")), \
