@@ -230,6 +230,16 @@ def get_services_token_rates(config: dict, active_keys: set | None = None) -> di
         if not base_url or not backend:
             continue
 
+        # Court-circuit : si une valeur en cache est encore fraiche, ne pas
+        # relire le log. get_services_token_rates est appele a chaque /api/data
+        # (refresh_interval_ms=1000), et le scan de log peut porter sur plusieurs
+        # Mo — inutile de le refaire chaque seconde pour une valeur qui n'a pas
+        # bouge. Le cache est de toute facon la source affichee juste apres.
+        cached_fresh = _TIMINGS_CACHE.get(svc_key)
+        if cached_fresh and (now - cached_fresh.get("last_update", 0)) < _CACHE_TTL_SECONDS:
+            rates[svc_key] = cached_fresh
+            continue
+
         prompt_rate = None
         gen_rate = None
 

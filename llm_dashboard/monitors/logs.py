@@ -23,6 +23,13 @@ logger = logging.getLogger("dashboard-llm.monitors.logs")
 # Presets de filtrage — patterns compiles pour performance
 # ============================================================================
 
+# Plafond d'octets lus par tail_log_lines depuis la fin d'un log. Garde-fou
+# contre les logs a lignes geantes (--verbose de llama-server journalise la
+# requete complete : un prompt de 39K tokens produit une ligne de ~250 Ko).
+# Sans ce plafond, un log de 40 Mo etait lu integralement a chaque poll.
+# 12 Mo couvre un log entier sous logrotate `size 10M`.
+TAIL_MAX_BYTES = 12 * 1024 * 1024
+
 LLAMA_NOISE_PATTERNS = [
     re.compile(r'^\s*srv\s+stop:\s+all tasks already finished'),
     re.compile(r'^\s*srv\s+update_slots:\s+all slots are idle\s*$'),
@@ -31,6 +38,19 @@ LLAMA_NOISE_PATTERNS = [
     re.compile(r'^\s*srv\s+update_slots:\s+run slots completed\s*$'),
     re.compile(r'^\s*que\s+start_loop:\s+processing new tasks\s*$'),
     re.compile(r'^\s*res\s+remove_waiti:\s+remove task\s'),
+    # --- Format ik_llama.cpp / llama.cpp recent (INFO/VERB [ fonction ]) ---
+    # Polls du dashboard : ils representent l'ecrasante majorite des lignes
+    # (mesure sur launch_dsv4.log : 8.7 Mo de polls entre deux completions) et
+    # repoussaient la ligne de timings hors de la fenetre de tail, rendant les
+    # vitesses PP/Gen introuvables.
+    re.compile(r'log_server_request\].*\bpath="/(health|metrics|slots|props|v1/models)"'),
+    # Contrepartie VERB des polls : les GET ont un corps de requete vide, alors
+    # qu'une completion porte `request="{\"model\": ...` — c'est ce qui
+    # distingue proprement les deux.
+    re.compile(r'log_server_request\].*request="" response='),
+    re.compile(r'\[\s*slots_idle\]\s+all slots are idle'),
+    re.compile(r'\[\s*start_loop\]\s+(wait for new task|ending start_loop|update_multitasks|callback_update_slots)'),
+    re.compile(r'\[\s*process_single_task\]\s+slot data'),
 ]
 
 LOG_FILTER_PRESETS = {
@@ -107,13 +127,28 @@ def tail_log_lines(log_file: str, max_lines: int, block_size: int,
     with open(log_file, 'rb') as f:
         f.seek(0, os.SEEK_END)
         file_size = f.tell()
-        data = b''
+        chunks = []
+        newlines = 0
+        read_total = 0
         remaining = file_size
-        while remaining > 0 and data.count(b'\n') <= raw_max:
-            read_size = block_size if remaining >= block_size else remaining
+        # Lecture par blocs depuis la fin, en accumulant dans une liste puis un
+        # seul join : l'ancienne version faisait `data = f.read(...) + data` et
+        # `data.count(b'\n')` a chaque tour, soit O(n^2) sur la taille lue.
+        # Le plafond TAIL_MAX_BYTES borne le cout quand le log contient des
+        # lignes geantes (llama-server --verbose journalise le prompt complet :
+        # lignes mesurees jusqu'a 537 Ko), cas ou le critere `raw_max` sauts de
+        # ligne n'est jamais atteint et faisait lire le fichier entier.
+        while (remaining > 0 and newlines <= raw_max
+               and read_total < TAIL_MAX_BYTES):
+            read_size = min(block_size, remaining, TAIL_MAX_BYTES - read_total)
             remaining -= read_size
             f.seek(remaining)
-            data = f.read(read_size) + data
+            chunk = f.read(read_size)
+            chunks.append(chunk)
+            newlines += chunk.count(b'\n')
+            read_total += read_size
+        chunks.reverse()
+        data = b''.join(chunks)
         raw_lines = data.splitlines()[-raw_max:]
 
     lines = deque(maxlen=max_lines)

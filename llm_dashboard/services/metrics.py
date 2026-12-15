@@ -44,14 +44,31 @@ def get_ollama_models(config: dict) -> list:
     return []
 
 
+# Backends qui n'exposent pas d'endpoint /metrics Prometheus.
+#   ik_llama.cpp : repond HTTP 501 "This server does not support metrics endpoint"
+#   ollama / proxy : pas de /metrics (404)
+# Les interroger produisait un aller-retour inutile par service et par poll, et
+# noyait les logs de llama-server sous les 501 (mesure : ~4000 par jour).
+NO_METRICS_BACKENDS = {"ik_llama.cpp", "ollama", "proxy"}
+
+
 def get_llama_metrics(config: dict) -> dict:
     services = config.get("services", {})
+    seen_urls = set()
     for svc_key, svc_conf in services.items():
         if not isinstance(svc_conf, dict):
             continue
-        if not svc_conf.get("base_url"):
+        base_url = svc_conf.get("base_url")
+        if not base_url:
             continue
-        url = join_url(svc_conf["base_url"], "/metrics")
+        if svc_conf.get("backend") in NO_METRICS_BACKENDS:
+            continue
+        # Les services d'un meme groupe exclusif partagent le port : un seul
+        # tourne a la fois, inutile d'interroger la meme URL plusieurs fois.
+        url = join_url(base_url, "/metrics")
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
         try:
             resp = _requests.get(url, timeout=2)
             if resp.status_code == 200:
