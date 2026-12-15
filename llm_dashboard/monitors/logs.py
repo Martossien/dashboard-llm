@@ -164,6 +164,40 @@ def read_journalctl_logs(unit: str, max_lines: int,
         return []
 
 
+def read_docker_logs(container: str, max_lines: int,
+                      filter_patterns: list | None = None) -> list[str]:
+    """Lit les logs d'un conteneur Docker via docker logs (CommandRunner).
+
+    Args:
+        container: nom du conteneur Docker
+        max_lines: nombre maximum de lignes
+        filter_patterns: liste de regex compilees a filtrer, ou None pour
+                        le comportement par defaut (LLAMA_NOISE_PATTERNS)
+
+    Returns:
+        list[str]: lignes de log, ou liste vide si erreur
+    """
+    if filter_patterns is None:
+        filter_patterns = LLAMA_NOISE_PATTERNS
+    from llm_dashboard.services.commands import CommandRunner
+    runner = CommandRunner()
+    try:
+        result = runner.docker_logs(container, lines=max_lines, timeout=5)
+        if result.success and result.stdout.strip():
+            lines = result.stdout.strip().splitlines()
+            filtered = []
+            for line in lines:
+                clean = ANSI_ESCAPE.sub('', line)
+                if any(pat.search(clean) for pat in filter_patterns):
+                    continue
+                filtered.append(line)
+            return filtered[-max_lines:]
+        return []
+    except ValueError as e:
+        logger.debug("Failed to read docker logs for %s: %s", container, e)
+        return []
+
+
 def _get_active_llama_log_file(config: dict, command_runner) -> str:
     svc_services = config.get("services", {})
 
@@ -218,6 +252,14 @@ def get_logs(config: dict, command_runner) -> dict:
                                          filter_patterns=filter_patterns)
             if not lines:
                 lines = ["(no logs from journalctl unit {})".format(unit)]
+            service_logs[svc_key] = lines
+        elif log_type == "docker":
+            container = svc_conf.get("docker_container", svc_key)
+            docker_lines = svc_conf.get("journalctl_lines", max_lines)
+            lines = read_docker_logs(container, docker_lines,
+                                     filter_patterns=filter_patterns)
+            if not lines:
+                lines = ["(no logs from docker container {})".format(container)]
             service_logs[svc_key] = lines
         else:
             log_file = svc_conf.get("log_file")

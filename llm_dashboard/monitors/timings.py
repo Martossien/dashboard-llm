@@ -64,31 +64,48 @@ def _extract_rates_from_metrics(metrics: dict) -> tuple[float | None, float | No
 
 
 def _estimate_vllm_rates(metrics: dict) -> tuple[float | None, float | None]:
-    """Estime les token/s vLLM depuis les metriques de request si les throughput ne sont pas disponibles.
+    """Estime les token/s vLLM depuis les metriques Prometheus.
 
-    Utilise vllm:e2e_request_latency_seconds_sum/count pour le temps total,
-    et vllm:prompt_tokens_total / vllm:generation_tokens_total pour les tokens.
+    Utilise les metriques specifiques de prefill/decode de vLLM :
+    - prompt: request_prefill_kv_computed_tokens_sum / request_prefill_time_seconds_sum
+    - generation: generation_tokens_total / request_decode_time_seconds_sum
+
+    Fallback sur l'ancienne methode (e2e - ttft) si les metriques specifiques
+    ne sont pas disponibles.
     """
-    prompt_total = metrics.get("vllm:prompt_tokens_total")
+    # Metriques specifiques prefill/decode (preferées)
+    prefill_tokens = metrics.get("vllm:request_prefill_kv_computed_tokens_sum")
+    prefill_time = metrics.get("vllm:request_prefill_time_seconds_sum")
+    decode_time = metrics.get("vllm:request_decode_time_seconds_sum")
     gen_total = metrics.get("vllm:generation_tokens_total") or metrics.get("vllm:request_generation_tokens_sum")
-    e2e_sum = metrics.get("vllm:e2e_request_latency_seconds_sum")
-    e2e_count = metrics.get("vllm:e2e_request_latency_seconds_count")
-    ttft_sum = metrics.get("vllm:time_to_first_token_seconds_sum")
-
-    gen_count = metrics.get("vllm:generation_tokens_total") or metrics.get("vllm:request_generation_tokens_sum")
 
     prompt_rate = None
     gen_rate = None
 
-    if e2e_sum and e2e_count and e2e_count > 0:
-        total_elapsed = e2e_sum
-        decode_time = total_elapsed
-        if ttft_sum and ttft_sum > 0 and ttft_sum < total_elapsed:
-            decode_time = total_elapsed - ttft_sum
-        if gen_total and decode_time > 0:
-            gen_rate = gen_total / decode_time
-        if prompt_total and ttft_sum and ttft_sum > 0:
-            prompt_rate = prompt_total / ttft_sum
+    # Prompt rate: tokens réellement calculés / temps réel de prefill
+    if prefill_tokens and prefill_time and prefill_time > 0:
+        prompt_rate = prefill_tokens / prefill_time
+
+    # Generation rate: tokens générés / temps réel de décodage
+    if gen_total and decode_time and decode_time > 0:
+        gen_rate = gen_total / decode_time
+
+    # Fallback: ancienne méthode via e2e et ttft (moins précis)
+    if prompt_rate is None or gen_rate is None:
+        e2e_sum = metrics.get("vllm:e2e_request_latency_seconds_sum")
+        e2e_count = metrics.get("vllm:e2e_request_latency_seconds_count")
+        ttft_sum = metrics.get("vllm:time_to_first_token_seconds_sum")
+        prompt_total = metrics.get("vllm:prompt_tokens_total")
+
+        if e2e_sum and e2e_count and e2e_count > 0:
+            total_elapsed = e2e_sum
+            fallback_decode = total_elapsed
+            if ttft_sum and ttft_sum > 0 and ttft_sum < total_elapsed:
+                fallback_decode = total_elapsed - ttft_sum
+            if gen_rate is None and gen_total and fallback_decode > 0:
+                gen_rate = gen_total / fallback_decode
+            if prompt_rate is None and prompt_total and ttft_sum and ttft_sum > 0:
+                prompt_rate = prompt_total / ttft_sum
 
     return prompt_rate, gen_rate
 

@@ -124,6 +124,25 @@ class CommandRunner:
             description=f"fuser -k -SIG{signal} {port}/tcp",
         )
 
+    # ---- Commandes Docker ----
+
+    def docker_logs(self, container: str, lines: int = 50, timeout: int = 5) -> CommandResult:
+        """Lit les logs d'un conteneur Docker via docker logs.
+
+        Args:
+            container: nom du conteneur Docker
+            lines: nombre de lignes (1-2000)
+            timeout: timeout en secondes
+        """
+        if not container:
+            raise ValueError("Docker container name must not be empty")
+        self._validate_lines(lines)
+        return self._run(
+            ["docker", "logs", "--tail", str(lines), container],
+            timeout=timeout,
+            description=f"docker logs --tail {lines} {container}",
+        )
+
     # ---- Commandes de lecture ----
 
     def journalctl_unit(self, unit: str, lines: int = 50, timeout: int = 5) -> CommandResult:
