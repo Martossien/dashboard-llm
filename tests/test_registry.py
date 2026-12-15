@@ -286,7 +286,9 @@ class TestNormalizeIntegration:
         assert registry.count() == len(config.get("services", {}))
         llm_groups = [g for g in registry.groups() if "llm" in g]
         assert len(llm_groups) >= 1
-        assert registry.get("ollama") is not None
+        # Aucun service precis n'est exige : ollama, par ex., n'est pas sur toutes les machines
+        for name in config.get("services", {}):
+            assert registry.get(name) is not None
 
     def test_minimal_config_normalizes(self, minimal_config_dict):
         """La config minimale de test se normalise correctement."""

@@ -2,6 +2,7 @@
 config.yaml
 config.yaml.backup
 config.yaml.backup.*
+config.yaml.bak*
 .change_password
 
 # Cache Python
